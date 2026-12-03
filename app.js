@@ -30,6 +30,7 @@
       audio.pause();
       body.classList.remove('error');
       applyTrack(t);
+      setCurrent(id, t);
       play();
       return true;
     },
@@ -38,8 +39,24 @@
       audio.pause();
       body.classList.remove('error');
       applyTrack({ ...meta, src: URL.createObjectURL(file) });
+      setCurrent(null);
       play();
     },
+    // for game.js
+    get audio() { return audio; },
+    get current() { return current; },
+    get layout() { return L; },
+    get prefs() { return prefs; },
+    latency: () => (actx ? (actx.outputLatency || 0) + (actx.baseLatency || 0) : 0),
+    ripple: (x, y, s) => ripple(x, y, s),
+    punch: (v) => { S.punch = Math.max(S.punch, v); },
+    flash: (v) => { S.flash = Math.max(S.flash, v); },
+    play: () => play(),
+    toast: (s) => toast(s),
+    share: (url, text) => openShare(url, text),
+    linkFor: (id, extra) => linkFor(id, extra),
+    labelOf: (t) => labelOf(t),
+    notify: (kind) => { try { tg && tg.HapticFeedback && tg.HapticFeedback.notificationOccurred(kind); } catch (e) {} },
   });
 
   /* ------------------------------------------------------------------ */
@@ -165,12 +182,100 @@
     const admin = startParam === 'admin' || params.has('admin');
     if (admin) openAdmin();
 
-    const wanted = !admin && TRACK_ID.test(startParam) ? startParam : list.default;
+    // "<id>__c87" = a friend challenged you to beat 87 % in the beat game
+    const [paramId, challenge] = startParam.split('__c');
+    let wanted = !admin && TRACK_ID.test(paramId) ? paramId : list.default;
     let t = await findTrack(wanted, list);
-    if (!t && wanted !== list.default) t = await findTrack(list.default, list);
+    if (!t && wanted !== list.default) { wanted = list.default; t = await findTrack(wanted, list); }
     if (!t) { fail('Трек не найден'); return; }
     applyTrack(t);
+    setCurrent(wanted, t);
     if (!admin) autoplay();
+    if (!admin && /^\d{1,3}$/.test(challenge || '')) showChallenge(Math.min(100, +challenge));
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Current track: share, story, beat game                              */
+  /* ------------------------------------------------------------------ */
+  let current = null; // { id, t }
+  const linkFor = (id, extra = '') => `${(VIZ.config && VIZ.config.appLink) || ''}?startapp=${id}${extra}`;
+  const labelOf = (t) => [t.artist, t.title].filter(Boolean).join(' — ') || 'трек';
+  const isMobileTg = () => !!(tg && ['ios', 'android', 'android_x'].includes(tg.platform));
+
+  function setCurrent(id, t) {
+    current = id ? { id, t } : null;
+    $('#actions').hidden = !current;
+    $('#story-btn').hidden = true;
+    if (!current) return;
+    // the story teaser is rendered by the bot a few minutes after upload
+    const url = `stories/${id}.mp4`;
+    fetch(url, { method: 'HEAD', cache: 'no-cache' }).then((r) => {
+      if (r.ok && current && current.id === id) { current.story = new URL(url, location.href).href; $('#story-btn').hidden = false; }
+    }).catch(() => {});
+  }
+
+  function openShare(url, text) {
+    const u = `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(text)}`;
+    if (tg && tg.openTelegramLink) tg.openTelegramLink(u);
+    else window.open(u, '_blank');
+  }
+  $('#share-btn').addEventListener('click', () => {
+    if (!current) return;
+    haptic('light');
+    openShare(linkFor(current.id), `🎧 ${labelOf(current.t)} — слушай с визуализатором`);
+  });
+
+  $('#story-btn').addEventListener('click', () => {
+    if (!current || !current.story) return;
+    haptic('medium');
+    const link = linkFor(current.id);
+    const canStory = tg && tg.shareToStory && tg.isVersionAtLeast && tg.isVersionAtLeast('7.8') && isMobileTg();
+    if (canStory) {
+      const user = currentUser();
+      const opts = { text: `🎧 ${labelOf(current.t)}\nСлушай: ${link.replace(/^https:\/\//, '')}`.slice(0, 200) };
+      if (user && user.is_premium) opts.widget_link = { url: link, name: 'Слушать' };
+      try { tg.shareToStory(current.story, opts); return; } catch (e) {}
+    }
+    // desktop / old clients: save the video and post it by hand
+    if (tg && tg.downloadFile && tg.isVersionAtLeast && tg.isVersionAtLeast('8.0')) {
+      try { tg.downloadFile({ url: current.story, file_name: `${current.id}.mp4` }); return; } catch (e) {}
+    }
+    window.open(current.story, '_blank');
+  });
+
+  // Beat game lives in game.js, loaded on first use.
+  function loadGame() {
+    if (VIZ.game) return Promise.resolve(VIZ.game);
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'game.js?v=1';
+      s.onload = () => (VIZ.game ? resolve(VIZ.game) : reject(new Error('game.js')));
+      s.onerror = () => reject(new Error('game.js'));
+      document.body.appendChild(s);
+    });
+  }
+  async function startGame(target) {
+    if (!current) return;
+    haptic('medium');
+    // still inside the tap: unlock sound now, the game starts it after a countdown
+    ensureAudioGraph();
+    try { if (actx && actx.state !== 'running') actx.resume(); } catch (e) {}
+    if (audio.paused) {
+      audio.muted = true;
+      const p = audio.play();
+      const un = () => { audio.pause(); audio.muted = false; };
+      if (p && p.then) p.then(un, () => { audio.muted = false; }); else un();
+    }
+    try { (await loadGame()).start(target); } catch (e) { toast('Не удалось загрузить игру'); }
+  }
+  $('#game-btn').addEventListener('click', () => startGame());
+
+  function showChallenge(score) {
+    const box = $('#challenge');
+    box.querySelector('[data-score]').textContent = `${score}%`;
+    box.hidden = false;
+    box.querySelector('button').onclick = () => { box.hidden = true; startGame(score); };
+    box.querySelector('.ch-x').onclick = () => { box.hidden = true; };
   }
 
   const TRACK_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -242,6 +347,7 @@
     if (!f) return;
     body.classList.remove('error');
     audio.loop = false;
+    setCurrent(null);
     audio.src = URL.createObjectURL(f);
     $('#title').textContent = f.name.replace(/\.[^.]+$/, '');
     $('#artist').textContent = 'локальный файл';
@@ -663,6 +769,8 @@ uniform float uChroma;
 uniform float uHue;
 uniform float uFlash;
 uniform float uTime;
+uniform vec4 uRip[4]; // touch shockwaves: x, y (0..1), age (s), strength
+uniform vec3 uRipCol;
 ${HUE}
 float hash(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -671,11 +779,31 @@ float hash(vec2 p) {
 }
 void main() {
   vec2 uv = gl_FragCoord.xy / uRes;
+  float aspect = uRes.x / uRes.y;
+  // shockwaves from touches: a ring that bends the picture and glows
+  vec2 disp = vec2(0.0);
+  float ring = 0.0;
+  for (int i = 0; i < 4; i++) {
+    vec4 r = uRip[i];
+    if (r.w <= 0.0) continue;
+    vec2 q = uv - r.xy;
+    q.x *= aspect;
+    float dist = length(q);
+    float rad = r.z * 0.85;
+    float band = exp(-pow((dist - rad) * 16.0, 2.0));
+    float fade = r.w * exp(-r.z * 1.8);
+    vec2 dir = q / max(dist, 1e-4);
+    dir.x /= aspect;
+    disp += dir * band * fade * 0.035;
+    ring += band * fade;
+  }
+  uv -= disp;
   vec2 d = uv - uCenterN;
   vec3 col;
-  col.r = texture2D(uTex, uv + d * uChroma).r;
+  col.r = texture2D(uTex, uv + d * uChroma + disp * 0.6).r;
   col.g = texture2D(uTex, uv).g;
-  col.b = texture2D(uTex, uv - d * uChroma).b;
+  col.b = texture2D(uTex, uv - d * uChroma - disp * 0.6).b;
+  col += ring * 0.55 * uRipCol;
   col = hueRot(col, uHue);
   col += uFlash * (0.55 - 0.35 * length(d)) * vec3(1.0, 0.92, 1.0);
   col += (hash(gl_FragCoord.xy + fract(uTime) * 91.7) - 0.5) * 0.022;
@@ -724,7 +852,7 @@ void main() {
     const ok = build('scene', FRAG, ['uRes', 'uCenter', 'uScale', 'uTime', 'uWarp', 'uRot', 'uBass', 'uMid', 'uHigh',
       'uBeat', 'uWave', 'uC1', 'uC2', 'uC3', 'uSpec', 'uTrip', 'uDrop', 'uTilt'])
       && build('comp', COMP, ['uScene', 'uPrev', 'uRes', 'uCenterN', 'uZoom', 'uTurn', 'uDecay', 'uHueStep', 'uTime', 'uTrip'])
-      && build('post', POST, ['uTex', 'uRes', 'uCenterN', 'uChroma', 'uHue', 'uFlash', 'uTime']);
+      && build('post', POST, ['uTex', 'uRes', 'uCenterN', 'uChroma', 'uHue', 'uFlash', 'uTime', 'uRip', 'uRipCol']);
     if (!ok) { gl = null; return false; }
 
     const buf = gl.createBuffer();
@@ -826,7 +954,7 @@ void main() {
     bass: 0, mid: 0, high: 0, prevBass: 0, fluxAvg: 0.01, beat: 0, wave: 1, warp: 0, rot: 0, lastBeat: 0,
     prevSnare: 0, sfluxAvg: 0.01, lastSnare: 0, punch: 0, kicks: 0, snares: 0,
     trip: prefs.trip ? 1 : 0, drop: 0, flash: 0, eShort: 0, eLong: 0.15, lastDrop: -99, drops: 0,
-    liveTime: 0, lastBuzz: 0, orbit: 0, tiltX: 0, tiltY: 0, turnDir: 1,
+    liveTime: 0, lastBuzz: 0, orbit: 0, tiltX: 0, tiltY: 0, turnDir: 1, swirl: 0,
   };
   const SNARE_LO = 141; // ~1 kHz
   const SNARE_HI = 193; // ~3.5 kHz
@@ -931,9 +1059,60 @@ void main() {
     S.flash *= Math.exp(-dt * 5);
 
     S.trip += ((prefs.trip ? 1 : 0) - S.trip) * Math.min(1, dt * 2.5);
-    S.warp += dt * (0.035 + energy * 0.45) * (1 + S.trip * 0.8 + S.drop * 2);
-    S.rot += dt * (0.02 + S.mid * 0.12);
+    S.warp += dt * (0.035 + energy * 0.45 + Math.abs(S.swirl) * 0.8) * (1 + S.trip * 0.8 + S.drop * 2);
+    S.rot += dt * (0.02 + S.mid * 0.12 + S.swirl);
+    S.swirl *= Math.exp(-dt * 1.6);
   }
+
+  /* ------------------------------------------------------------------ */
+  /* Touch: tap → shockwave, swipe → spin the tunnel, 2 fingers → flash  */
+  /* ------------------------------------------------------------------ */
+  const ripples = Array.from({ length: 4 }, () => ({ x: 0, y: 0, age: 0, s: 0 }));
+  const ripData = new Float32Array(16);
+  let ripNext = 0;
+  function ripple(clientX, clientY, strength = 1) {
+    const r = ripples[ripNext++ % 4];
+    r.x = clientX / window.innerWidth;
+    r.y = 1 - clientY / window.innerHeight;
+    r.age = 0;
+    r.s = strength;
+  }
+  const touches = new Map();
+  canvas.addEventListener('pointerdown', (e) => {
+    if (body.classList.contains('game')) return;
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now(), moved: 0 });
+    if (touches.size >= 2) {
+      S.flash = 1;
+      S.punch = 1;
+      haptic('heavy');
+      return;
+    }
+    ripple(e.clientX, e.clientY, 1);
+    S.punch = Math.max(S.punch, 0.7);
+    haptic('light');
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    const p = touches.get(e.pointerId);
+    if (!p) return;
+    const now = performance.now();
+    const dx = e.clientX - p.x;
+    const dy = e.clientY - p.y;
+    // swirl around the ring centre: tangential motion turns it
+    const rx = e.clientX - L.cx;
+    const ry = e.clientY - L.cy;
+    const cross = (rx * dy - ry * dx) / Math.max(60, Math.hypot(rx, ry));
+    const vel = cross / Math.max(8, now - p.t);
+    S.swirl = Math.max(-4, Math.min(4, S.swirl + vel * 0.9));
+    p.moved += Math.hypot(dx, dy);
+    if (p.moved > 140) { ripple(e.clientX, e.clientY, 0.45); p.moved = 0; }
+    p.x = e.clientX;
+    p.y = e.clientY;
+    p.t = now;
+  });
+  const endTouch = (e) => touches.delete(e.pointerId);
+  canvas.addEventListener('pointerup', endTouch);
+  canvas.addEventListener('pointercancel', endTouch);
+  canvas.addEventListener('pointerleave', endTouch);
 
   /* Tilt the phone → the tunnel and the nebula lean with it. */
   let tiltSource = '';
@@ -1062,6 +1241,16 @@ void main() {
     gl.uniform1f(p.uHue, S.trip * 0.6 * Math.sin(t * 0.11 + S.kicks * 0.17));
     gl.uniform1f(p.uFlash, S.flash * (0.4 + 0.6 * S.trip));
     gl.uniform1f(p.uTime, t);
+    for (let i = 0; i < 4; i++) {
+      const r = ripples[i];
+      if (r.s > 0) { r.age += dt; if (r.age > 2.2) r.s = 0; }
+      ripData[i * 4] = r.x;
+      ripData[i * 4 + 1] = r.y;
+      ripData[i * 4 + 2] = r.age;
+      ripData[i * 4 + 3] = r.s;
+    }
+    gl.uniform4fv(p.uRip, ripData);
+    gl.uniform3fv(p.uRipCol, colors[1]);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     const tmp = T.prev;
