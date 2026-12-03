@@ -1,0 +1,13 @@
+{
+  "default": "face-face",
+  "tracks": {
+    "face-face": {
+      "title": "фэйс фэйс",
+      "artist": "",
+      "src": "music/face-face.mp3",
+      "cover": "",
+      "colors": ["#ff2bd6", "#22e1ff", "#8b5cf6"],
+      "loop": false
+    }
+  }
+}
