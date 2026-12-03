@@ -195,6 +195,14 @@ const replies = [];    // sendMessage params
 const say = (chat, text, extra = {}) => replies.push({ chat_id: chat, text, disable_web_page_preview: true, ...extra });
 const linkFor = (id) => `${APP_LINK}?startapp=${id}`;
 
+// The Studio button: the chat's menu button (left of the message field) and an inline button,
+// shown only to editors. The site is the GitHub Pages address of this repo.
+const [owner, repoName] = REPO.split('/');
+const SITE = cfg.site || `https://${owner.toLowerCase()}.github.io/${repoName}/`;
+const STUDIO_URL = `${SITE}?admin`;
+const studioKb = { reply_markup: { inline_keyboard: [[{ text: '🎛 Открыть студию', web_app: { url: STUDIO_URL } }]] } };
+const menus = new Map(); // chat id → 'studio' | 'default'
+
 const HELP_EDITOR =
   'Чтобы добавить трек, пришли сюда аудиофайл (mp3, до 20 МБ).\n\n' +
   'Подпись к файлу (необязательно):\n' +
@@ -210,12 +218,14 @@ for (const u of updates) {
   const h = editorHash(msg.from.id);
   const isEditor = editorSet.has(h);
   const text = (msg.text || '').trim();
+  // editors get the Studio menu button; removed editors lose it on their next message
+  menus.set(chat, isEditor ? 'studio' : 'default');
 
   try {
     // invite
     const join = text.match(/^\/start\s+join_([A-Za-z0-9_-]{8,60})$/);
     if (join) {
-      if (isEditor) { say(chat, '✅ Ты уже редактор.\n\n' + HELP_EDITOR); continue; }
+      if (isEditor) { say(chat, '✅ Ты уже редактор.\n\n' + HELP_EDITOR, studioKb); continue; }
       const ih = sha256(join[1]);
       const inv = invites.find((i) => i.h === ih && !newEditors.some((e) => e.inviteHash === ih));
       if (!inv || (inv.expires && Date.parse(inv.expires) < Date.now())) {
@@ -224,7 +234,9 @@ for (const u of updates) {
       }
       newEditors.push({ h, name: nameOf(msg.from), inviteHash: ih });
       editorSet.add(h);
-      say(chat, `🎉 Готово, ${msg.from.first_name || ''}! Теперь ты редактор визуализатора.\n\n` + HELP_EDITOR);
+      menus.set(chat, 'studio');
+      say(chat, `🎉 Готово, ${msg.from.first_name || ''}! Теперь ты редактор визуализатора.\n\n` + HELP_EDITOR +
+        '\n\n🎛 Студия (все треки, посты, ссылки) — кнопка «Студия» слева от поля ввода.', studioKb);
       log(`  + editor ${nameOf(msg.from)}`);
       continue;
     }
@@ -296,7 +308,7 @@ for (const u of updates) {
       continue;
     }
 
-    if (isEditor) { say(chat, HELP_EDITOR); continue; }
+    if (isEditor) { say(chat, HELP_EDITOR, studioKb); continue; }
     if (text.startsWith('/start') || text.startsWith('/help')) {
       say(chat, '🎧 Это бот музыкального визуализатора.' + (APP_LINK ? `\n\nОткрыть: ${APP_LINK}` : ''),
         APP_LINK ? { reply_markup: { inline_keyboard: [[{ text: '▶ Открыть визуализатор', url: APP_LINK }]] } } : {});
@@ -344,6 +356,12 @@ if (files.length || newEditors.length) {
 
 // Acknowledge only after the commit went through, so nothing is lost on failure.
 await tg('getUpdates', { offset: lastId + 1, limit: 1, timeout: 0 });
+for (const [chat_id, kind] of menus) {
+  const menu_button = kind === 'studio'
+    ? { type: 'web_app', text: 'Студия', web_app: { url: STUDIO_URL } }
+    : { type: 'default' };
+  try { await tg('setChatMenuButton', { chat_id, menu_button }); } catch (e) { console.error('  menu failed: ' + e.message); }
+}
 for (const r of replies) {
   try { await tg('sendMessage', r); } catch (e) { console.error('  reply failed: ' + e.message); }
 }
