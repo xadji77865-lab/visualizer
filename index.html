@@ -23,6 +23,11 @@
   <main id="ui">
     <header id="top">
       <span id="badge"><i></i>NOW PLAYING</span>
+      <div id="modes">
+        <button type="button" class="mode" data-mode="trip" title="Психоделический режим">✦ TRIP</button>
+        <button type="button" class="mode" data-mode="d8" title="8D-звук: трек кружит вокруг головы (в наушниках)">🎧 8D</button>
+        <button type="button" class="mode" data-mode="vibe" title="Вибрация в такт бочке" hidden>📳</button>
+      </div>
       <button id="pick" class="ghost" type="button" hidden title="Загрузить свой трек">Свой трек</button>
       <input id="file" type="file" accept="audio/*" hidden>
     </header>
@@ -53,6 +58,8 @@
       <p id="hint">Нажми ▶ и сделай погромче</p>
     </section>
   </main>
+
+  <div id="toast" role="status" aria-live="polite"></div>
 
   <button id="tap" type="button" aria-label="Коснись, чтобы слушать">
     <span class="tap-ring"></span>

@@ -13,6 +13,12 @@
   const params = new URLSearchParams(location.search);
   let tg = null;
 
+  // Mode switches (TRIP visuals, 8D sound, vibration), remembered on this device.
+  const prefs = Object.assign({ trip: true, d8: false, vibe: true }, (() => {
+    try { return JSON.parse(localStorage.getItem('viz.prefs')) || {}; } catch (e) { return {}; }
+  })());
+  const savePrefs = () => { try { localStorage.setItem('viz.prefs', JSON.stringify(prefs)); } catch (e) {} };
+
   // Small API for admin.js (loaded only on the admin screen).
   const VIZ = (window.VIZ = {
     config: null,
@@ -26,6 +32,13 @@
       applyTrack(t);
       play();
       return true;
+    },
+    // listen to a local file before publishing it
+    previewFile(file, meta) {
+      audio.pause();
+      body.classList.remove('error');
+      applyTrack({ ...meta, src: URL.createObjectURL(file) });
+      play();
     },
   });
 
@@ -177,7 +190,7 @@
     if (document.getElementById('admin-js')) return;
     const s = document.createElement('script');
     s.id = 'admin-js';
-    s.src = 'admin.js?v=1';
+    s.src = 'admin.js?v=2';
     document.body.appendChild(s);
   }
 
@@ -264,9 +277,50 @@
     analyser.minDecibels = -88;
     analyser.maxDecibels = -12;
     src.connect(analyser);
-    analyser.connect(actx.destination);
+    // The analyser passes audio through unchanged; split it into a dry path and
+    // an "8D" path where the sound circles around the listener's head (HRTF).
+    dryGain = actx.createGain();
+    wetGain = actx.createGain();
+    analyser.connect(dryGain);
+    dryGain.connect(actx.destination);
+    try {
+      panner = actx.createPanner();
+      panner.panningModel = 'HRTF';
+      panner.distanceModel = 'inverse';
+      panner.refDistance = 1;
+      panner.rolloffFactor = 0.5;
+      analyser.connect(panner);
+      panner.connect(wetGain);
+      wetGain.connect(actx.destination);
+    } catch (e) { panner = null; }
+    dryGain.gain.value = prefs.d8 && panner ? 0 : 1;
+    wetGain.gain.value = prefs.d8 && panner ? 1.2 : 0;
     freq = new Uint8Array(analyser.frequencyBinCount);
     buildBins(actx.sampleRate, analyser.frequencyBinCount);
+  }
+
+  let dryGain = null;
+  let wetGain = null;
+  let panner = null;
+  function set8D(on) {
+    if (!actx || !panner) return;
+    const now = actx.currentTime;
+    dryGain.gain.setTargetAtTime(on ? 0 : 1, now, 0.15);
+    wetGain.gain.setTargetAtTime(on ? 1.2 : 0, now, 0.15);
+  }
+  function update8D(dt) {
+    if (!panner || !prefs.d8) return;
+    S.orbit += dt * (0.42 + S.bass * 0.35); // one lap ≈ 12 s, faster on the bass
+    const x = Math.sin(S.orbit) * 1.3;
+    const z = -Math.cos(S.orbit) * 1.3;
+    const y = Math.sin(S.orbit * 0.5) * 0.35;
+    if (panner.positionX) {
+      panner.positionX.value = x;
+      panner.positionY.value = y;
+      panner.positionZ.value = z;
+    } else {
+      panner.setPosition(x, y, z);
+    }
   }
 
   function buildBins(sampleRate, bins) {
@@ -403,6 +457,9 @@ uniform vec3 uC1;
 uniform vec3 uC2;
 uniform vec3 uC3;
 uniform sampler2D uSpec;
+uniform float uTrip;
+uniform float uDrop;
+uniform vec2 uTilt;
 
 #define PI 3.14159265
 
@@ -439,6 +496,9 @@ mat2 rot(float a) {
 
 void main() {
   vec2 uv = (gl_FragCoord.xy - uCenter) / uScale;
+  // trip: the whole picture breathes like liquid, harder on the bass and on a drop
+  uv += uTrip * (0.008 + uBass * 0.028 + uDrop * 0.05)
+      * vec2(sin(uv.y * 7.0 + uTime * 1.3), sin(uv.x * 7.0 - uTime * 1.1));
   float r = length(uv);
   vec2 ruv = rot(uRot) * uv;
   float ang = atan(ruv.x, ruv.y);
@@ -446,21 +506,29 @@ void main() {
 
   vec3 col = vec3(0.012, 0.006, 0.03);
 
-  // --- nebula -------------------------------------------------------
-  vec2 q = uv * 1.3;
+  // --- nebula (folded into a slowly turning kaleidoscope in trip mode) ----
+  vec2 q = uv;
+  if (uTrip > 0.001) {
+    float seg = PI / 3.0;
+    float ka = mod(atan(uv.y, uv.x) + uTime * 0.04, seg);
+    ka = abs(ka - seg * 0.5);
+    q = mix(uv, vec2(cos(ka), sin(ka)) * r, uTrip);
+  }
+  q = (q + uTilt * 0.25) * 1.3;
   float w = fbm(q * 1.2 - vec2(uTime * 0.02, uTime * 0.015));
   float n = fbm(q * 1.8 + vec2(uTime * 0.03, -uTime * 0.02) + w * 1.8);
   vec3 neb = mix(uC3, uC1, smoothstep(0.3, 0.8, n));
   neb = mix(neb, uC2, smoothstep(0.55, 0.95, w) * 0.6);
-  col += neb * pow(n, 3.0) * (0.5 + uBass * 1.6) * smoothstep(2.0, 0.15, r);
+  col += neb * pow(n, 3.0) * (0.5 + uBass * 1.6) * (1.0 + uTrip * 0.6) * smoothstep(2.0, 0.15, r);
 
   // --- warp stars ---------------------------------------------------
   float starMask = smoothstep(0.22, 0.55, r);
+  vec2 suv = uv + uTilt * 0.12;
   for (int i = 0; i < 3; i++) {
     float fi = float(i);
     float z = fract(uWarp + fi / 3.0);
     float sc = mix(16.0, 2.0, z);
-    vec2 st = uv * sc + fi * 17.31;
+    vec2 st = suv * sc + fi * 17.31;
     vec2 id = floor(st);
     vec2 f = fract(st) - 0.5;
     float h = hash(id);
@@ -532,13 +600,92 @@ void main() {
   col = 1.0 - exp(-col * 1.25);
   vec2 sv = (gl_FragCoord.xy - 0.5 * uRes) / min(uRes.x, uRes.y);
   col *= 1.0 - 0.4 * smoothstep(0.45, 1.5, length(sv));
+  gl_FragColor = vec4(col, 1.0);
+}`;
+
+  const HUE = `
+vec3 hueRot(vec3 c, float a) {
+  const mat3 toYIQ = mat3(0.299, 0.596, 0.211, 0.587, -0.274, -0.523, 0.114, -0.322, 0.312);
+  const mat3 toRGB = mat3(1.0, 1.0, 1.0, 0.956, -0.272, -1.106, 0.621, -0.647, 1.703);
+  vec3 yiq = toYIQ * c;
+  float h = atan(yiq.z, yiq.y) + a;
+  float ch = length(yiq.yz);
+  return toRGB * vec3(yiq.x, ch * cos(h), ch * sin(h));
+}`;
+
+  // Pass 2: feedback. The previous frame is zoomed, turned, melted and hue-shifted,
+  // then merged with the new scene — infinite rainbow trails / tunnel.
+  const PREC = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif`;
+
+  const COMP = `${PREC}
+uniform sampler2D uScene;
+uniform sampler2D uPrev;
+uniform vec2 uRes;
+uniform vec2 uCenterN;
+uniform float uZoom;
+uniform float uTurn;
+uniform float uDecay;
+uniform float uHueStep;
+uniform float uTime;
+uniform float uTrip;
+${HUE}
+void main() {
+  vec2 uv = gl_FragCoord.xy / uRes;
+  float aspect = uRes.x / uRes.y;
+  vec2 p = uv - uCenterN;
+  p.x *= aspect;
+  p += 0.0035 * uTrip * vec2(sin(p.y * 9.0 + uTime * 1.7), cos(p.x * 9.0 - uTime * 1.3));
+  float c = cos(uTurn);
+  float s = sin(uTurn);
+  p = mat2(c, -s, s, c) * p * (1.0 - uZoom);
+  p.x /= aspect;
+  vec3 prev = texture2D(uPrev, p + uCenterN).rgb;
+  prev = clamp(hueRot(prev, uHueStep), 0.0, 1.0);
+  prev = max(prev * uDecay - 0.008, 0.0) * uTrip;
+  vec3 scene = texture2D(uScene, uv).rgb;
+  // trails never outshine what made them (no runaway to white); where a fresh
+  // shape crosses an old trail it glows a little extra
+  vec3 col = max(scene, prev) + scene * prev * 0.45;
+  gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}`;
+
+  // Pass 3: to the screen — RGB split from the centre, global hue drift, drop flash, grain.
+  const POST = `${PREC}
+uniform sampler2D uTex;
+uniform vec2 uRes;
+uniform vec2 uCenterN;
+uniform float uChroma;
+uniform float uHue;
+uniform float uFlash;
+uniform float uTime;
+${HUE}
+float hash(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+void main() {
+  vec2 uv = gl_FragCoord.xy / uRes;
+  vec2 d = uv - uCenterN;
+  vec3 col;
+  col.r = texture2D(uTex, uv + d * uChroma).r;
+  col.g = texture2D(uTex, uv).g;
+  col.b = texture2D(uTex, uv - d * uChroma).b;
+  col = hueRot(col, uHue);
+  col += uFlash * (0.55 - 0.35 * length(d)) * vec3(1.0, 0.92, 1.0);
   col += (hash(gl_FragCoord.xy + fract(uTime) * 91.7) - 0.5) * 0.022;
   gl_FragColor = vec4(col, 1.0);
 }`;
 
   let gl = null;
-  let prog3d = null;
-  let U = {};
+  const P = {}; // programs: scene, comp, post
+  const U = {}; // uniform locations per program: U.scene.uTime …
+  const T = {}; // render targets: scene, prev, next
   let specTex = null;
   const texData = new Uint8Array(N);
 
@@ -557,28 +704,34 @@ void main() {
       return s;
     };
     const vs = sh(gl.VERTEX_SHADER, VERT);
-    const fs = sh(gl.FRAGMENT_SHADER, FRAG);
-    if (!vs || !fs) { gl = null; return false; }
-    prog3d = gl.createProgram();
-    gl.attachShader(prog3d, vs);
-    gl.attachShader(prog3d, fs);
-    gl.linkProgram(prog3d);
-    if (!gl.getProgramParameter(prog3d, gl.LINK_STATUS)) {
-      console.error(gl.getProgramInfoLog(prog3d));
-      gl = null;
-      return false;
-    }
-    gl.useProgram(prog3d);
+    const build = (name, fsrc, uniforms) => {
+      const fs = sh(gl.FRAGMENT_SHADER, fsrc);
+      if (!vs || !fs) return false;
+      const p = gl.createProgram();
+      gl.attachShader(p, vs);
+      gl.attachShader(p, fs);
+      gl.bindAttribLocation(p, 0, 'aPos');
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+        console.error(gl.getProgramInfoLog(p));
+        return false;
+      }
+      P[name] = p;
+      U[name] = {};
+      uniforms.forEach((n) => { U[name][n] = gl.getUniformLocation(p, n); });
+      return true;
+    };
+    const ok = build('scene', FRAG, ['uRes', 'uCenter', 'uScale', 'uTime', 'uWarp', 'uRot', 'uBass', 'uMid', 'uHigh',
+      'uBeat', 'uWave', 'uC1', 'uC2', 'uC3', 'uSpec', 'uTrip', 'uDrop', 'uTilt'])
+      && build('comp', COMP, ['uScene', 'uPrev', 'uRes', 'uCenterN', 'uZoom', 'uTurn', 'uDecay', 'uHueStep', 'uTime', 'uTrip'])
+      && build('post', POST, ['uTex', 'uRes', 'uCenterN', 'uChroma', 'uHue', 'uFlash', 'uTime']);
+    if (!ok) { gl = null; return false; }
 
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-    const loc = gl.getAttribLocation(prog3d, 'aPos');
-    gl.enableVertexAttribArray(loc);
-    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-
-    ['uRes', 'uCenter', 'uScale', 'uTime', 'uWarp', 'uRot', 'uBass', 'uMid', 'uHigh', 'uBeat', 'uWave',
-      'uC1', 'uC2', 'uC3', 'uSpec'].forEach((n) => { U[n] = gl.getUniformLocation(prog3d, n); });
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
     specTex = gl.createTexture();
     gl.activeTexture(gl.TEXTURE0);
@@ -589,8 +742,40 @@ void main() {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, N, 1, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, texData);
-    gl.uniform1i(U.uSpec, 0);
+
+    gl.useProgram(P.scene);
+    gl.uniform1i(U.scene.uSpec, 0);
+    gl.useProgram(P.comp);
+    gl.uniform1i(U.comp.uScene, 1);
+    gl.uniform1i(U.comp.uPrev, 2);
+    gl.useProgram(P.post);
+    gl.uniform1i(U.post.uTex, 1);
     return true;
+  }
+
+  // Off-screen colour buffers the size of the canvas (recreated on resize).
+  function makeTarget(w, h) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { tex, fb };
+  }
+  function resizeTargets(w, h) {
+    if (!gl) return;
+    ['scene', 'prev', 'next'].forEach((k) => {
+      if (T[k]) { gl.deleteTexture(T[k].tex); gl.deleteFramebuffer(T[k].fb); }
+      T[k] = makeTarget(w, h);
+    });
   }
 
   /* ------------------------------------------------------------------ */
@@ -623,9 +808,13 @@ void main() {
     root.style.setProperty('--cx', L.cx + 'px');
     root.style.setProperty('--cy', L.cy + 'px');
     root.style.setProperty('--cd', (2 * 0.232 * L.S) + 'px');
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
-    if (gl) gl.viewport(0, 0, canvas.width, canvas.height);
+    const cw = Math.round(w * dpr);
+    const ch = Math.round(h * dpr);
+    if (cw !== canvas.width || ch !== canvas.height || !T.scene) {
+      canvas.width = cw;
+      canvas.height = ch;
+      resizeTargets(cw, ch);
+    }
   }
   window.addEventListener('resize', layout);
 
@@ -636,6 +825,8 @@ void main() {
   const S = {
     bass: 0, mid: 0, high: 0, prevBass: 0, fluxAvg: 0.01, beat: 0, wave: 1, warp: 0, rot: 0, lastBeat: 0,
     prevSnare: 0, sfluxAvg: 0.01, lastSnare: 0, punch: 0, kicks: 0, snares: 0,
+    trip: prefs.trip ? 1 : 0, drop: 0, flash: 0, eShort: 0, eLong: 0.15, lastDrop: -99, drops: 0,
+    liveTime: 0, lastBuzz: 0, orbit: 0, tiltX: 0, tiltY: 0, turnDir: 1,
   };
   const SNARE_LO = 141; // ~1 kHz
   const SNARE_HI = 193; // ~3.5 kHz
@@ -702,6 +893,11 @@ void main() {
       S.wave = 0;
       S.punch = 1; // kick → full punch of the cover
       S.kicks++;
+      // feel the kick in your hand (Telegram on phones)
+      if (prefs.vibe && t - S.lastBuzz > 0.16) {
+        S.lastBuzz = t;
+        haptic(S.bass > 0.42 ? 'heavy' : 'medium');
+      }
     }
 
     // snare / clap: sharp rise in the ~1–3.5 kHz band → a smaller punch
@@ -718,8 +914,67 @@ void main() {
     S.beat *= Math.pow(0.02, dt * 2.2);
     S.wave = Math.min(1, S.wave + dt / 1.15);
     const energy = S.bass * 0.6 + S.mid * 0.3 + S.high * 0.3;
-    S.warp += dt * (0.035 + energy * 0.45);
+
+    // DROP: the track suddenly explodes after a calmer part
+    if (live) S.liveTime += dt;
+    S.eShort += (energy - S.eShort) * 0.2 * e;
+    S.eLong += (energy - S.eLong) * 0.008 * e;
+    if (live && S.liveTime > 2 && S.eShort > S.eLong * 1.6 + 0.04 && S.eShort > 0.22 && t - S.lastDrop > 8) {
+      S.lastDrop = t;
+      S.drop = 1;
+      S.flash = 1;
+      S.drops++;
+      S.turnDir *= -1; // the tunnel changes its spin
+      try { prefs.vibe && tg && tg.HapticFeedback && tg.HapticFeedback.notificationOccurred('success'); } catch (err) {}
+    }
+    S.drop *= Math.exp(-dt * 0.9);
+    S.flash *= Math.exp(-dt * 5);
+
+    S.trip += ((prefs.trip ? 1 : 0) - S.trip) * Math.min(1, dt * 2.5);
+    S.warp += dt * (0.035 + energy * 0.45) * (1 + S.trip * 0.8 + S.drop * 2);
     S.rot += dt * (0.02 + S.mid * 0.12);
+  }
+
+  /* Tilt the phone → the tunnel and the nebula lean with it. */
+  let tiltSource = '';
+  let tiltBaseBeta = null;
+  const winTilt = { x: 0, y: 0, ok: false };
+  function startTilt() {
+    if (tiltSource) return;
+    try {
+      if (tg && tg.DeviceOrientation && tg.isVersionAtLeast && tg.isVersionAtLeast('8.0')
+        && ['ios', 'android', 'android_x'].includes(tg.platform)) {
+        tg.DeviceOrientation.start({ refresh_rate: 50 });
+        tiltSource = 'tg';
+        return;
+      }
+    } catch (e) {}
+    window.addEventListener('deviceorientation', (ev) => {
+      if (ev.gamma == null) return;
+      winTilt.x = ev.gamma / 35;
+      winTilt.ok = true;
+      if (tiltBaseBeta === null) tiltBaseBeta = ev.beta;
+      winTilt.y = (ev.beta - tiltBaseBeta) / 35;
+    });
+    tiltSource = 'win';
+  }
+  function updateTilt(dt) {
+    let x = 0;
+    let y = 0;
+    if (tiltSource === 'tg' && tg.DeviceOrientation.isStarted) {
+      const o = tg.DeviceOrientation;
+      if (o.beta != null && tiltBaseBeta === null) tiltBaseBeta = o.beta;
+      x = (o.gamma || 0) / 0.6;
+      y = ((o.beta || 0) - (tiltBaseBeta || 0)) / 0.6;
+    } else if (winTilt.ok) {
+      x = winTilt.x;
+      y = winTilt.y;
+    }
+    x = Math.max(-1, Math.min(1, x));
+    y = Math.max(-1, Math.min(1, y));
+    const k = Math.min(1, dt * 4);
+    S.tiltX += (x - S.tiltX) * k;
+    S.tiltY += (y - S.tiltY) * k;
   }
 
   let last = performance.now();
@@ -740,24 +995,78 @@ void main() {
     root.style.setProperty('--bass', S.bass.toFixed(3));
     root.style.setProperty('--punch', S.punch.toFixed(3));
 
-    if (!gl) return;
+    root.style.setProperty('--trip', S.trip.toFixed(3));
+    update8D(dt);
+    if (S.trip > 0.01) updateTilt(dt);
+
+    if (!gl || !T.scene) return;
+    const W = canvas.width;
+    const H = canvas.height;
+    const tilt = [S.tiltX * S.trip, -S.tiltY * S.trip];
+    const centerN = [L.cx / window.innerWidth + tilt[0] * 0.03, 1 - L.cy / window.innerHeight + tilt[1] * 0.03];
+    gl.viewport(0, 0, W, H);
+
+    // 1) scene → texture
+    gl.bindFramebuffer(gl.FRAMEBUFFER, T.scene.fb);
+    gl.useProgram(P.scene);
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, specTex);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, N, 1, gl.LUMINANCE, gl.UNSIGNED_BYTE, texData);
-    gl.uniform2f(U.uRes, canvas.width, canvas.height);
-    gl.uniform2f(U.uCenter, L.cx * dpr, canvas.height - L.cy * dpr);
-    gl.uniform1f(U.uScale, L.S * dpr);
-    gl.uniform1f(U.uTime, t);
-    gl.uniform1f(U.uWarp, S.warp);
-    gl.uniform1f(U.uRot, S.rot);
-    gl.uniform1f(U.uBass, S.bass);
-    gl.uniform1f(U.uMid, S.mid);
-    gl.uniform1f(U.uHigh, S.high);
-    gl.uniform1f(U.uBeat, S.beat);
-    gl.uniform1f(U.uWave, S.wave);
-    gl.uniform3fv(U.uC1, colors[0]);
-    gl.uniform3fv(U.uC2, colors[1]);
-    gl.uniform3fv(U.uC3, colors[2]);
+    const u = U.scene;
+    gl.uniform2f(u.uRes, W, H);
+    gl.uniform2f(u.uCenter, L.cx * dpr, H - L.cy * dpr);
+    gl.uniform1f(u.uScale, L.S * dpr);
+    gl.uniform1f(u.uTime, t);
+    gl.uniform1f(u.uWarp, S.warp);
+    gl.uniform1f(u.uRot, S.rot);
+    gl.uniform1f(u.uBass, S.bass);
+    gl.uniform1f(u.uMid, S.mid);
+    gl.uniform1f(u.uHigh, S.high);
+    gl.uniform1f(u.uBeat, S.beat);
+    gl.uniform1f(u.uWave, S.wave);
+    gl.uniform3fv(u.uC1, colors[0]);
+    gl.uniform3fv(u.uC2, colors[1]);
+    gl.uniform3fv(u.uC3, colors[2]);
+    gl.uniform1f(u.uTrip, S.trip);
+    gl.uniform1f(u.uDrop, S.drop);
+    gl.uniform2f(u.uTilt, tilt[0], tilt[1]);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // 2) feedback: previous frame zoomed/turned/hue-shifted + scene → next
+    gl.bindFramebuffer(gl.FRAMEBUFFER, T.next.fb);
+    gl.useProgram(P.comp);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, T.scene.tex);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, T.prev.tex);
+    const c = U.comp;
+    gl.uniform2f(c.uRes, W, H);
+    gl.uniform2f(c.uCenterN, centerN[0], centerN[1]);
+    gl.uniform1f(c.uZoom, 0.006 + S.bass * 0.018 + S.drop * 0.04);
+    gl.uniform1f(c.uTurn, (0.0025 + S.mid * 0.005 + S.drop * 0.01) * S.turnDir);
+    gl.uniform1f(c.uDecay, 0.9 + S.drop * 0.045);
+    gl.uniform1f(c.uHueStep, 0.012 + S.punch * 0.05);
+    gl.uniform1f(c.uTime, t);
+    gl.uniform1f(c.uTrip, S.trip);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // 3) to the screen: RGB split, hue drift, drop flash, grain
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.useProgram(P.post);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, T.next.tex);
+    const p = U.post;
+    gl.uniform2f(p.uRes, W, H);
+    gl.uniform2f(p.uCenterN, centerN[0], centerN[1]);
+    gl.uniform1f(p.uChroma, 0.002 + S.trip * (S.punch * 0.014 + S.drop * 0.03));
+    gl.uniform1f(p.uHue, S.trip * 0.6 * Math.sin(t * 0.11 + S.kicks * 0.17));
+    gl.uniform1f(p.uFlash, S.flash * (0.4 + 0.6 * S.trip));
+    gl.uniform1f(p.uTime, t);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    const tmp = T.prev;
+    T.prev = T.next;
+    T.next = tmp;
 
     // adaptive resolution for weak phones (ignore throttled / background frames)
     if (rawMs > 70) return;
@@ -941,6 +1250,49 @@ void main() {
   /* ------------------------------------------------------------------ */
   /* Boot                                                                */
   /* ------------------------------------------------------------------ */
+  /* ------------------------------------------------------------------ */
+  /* Mode switches                                                       */
+  /* ------------------------------------------------------------------ */
+  let toastTimer = 0;
+  function toast(text) {
+    const el = $('#toast');
+    el.textContent = text;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+  function renderModes() {
+    document.querySelectorAll('.mode').forEach((b) => {
+      b.classList.toggle('on', !!prefs[b.dataset.mode]);
+      b.setAttribute('aria-pressed', prefs[b.dataset.mode] ? 'true' : 'false');
+    });
+    body.classList.toggle('trip', !!prefs.trip);
+  }
+  function initModes() {
+    const mobile = tg && ['ios', 'android', 'android_x'].includes(tg.platform);
+    $('[data-mode="vibe"]').hidden = !mobile; // vibration exists only in Telegram on phones
+    $('#modes').addEventListener('click', (e) => {
+      const b = e.target.closest('.mode');
+      if (!b) return;
+      const m = b.dataset.mode;
+      prefs[m] = !prefs[m];
+      savePrefs();
+      renderModes();
+      haptic('light');
+      if (m === 'trip') {
+        toast(prefs.trip ? '✦ TRIP включён' : 'Обычный режим');
+        if (prefs.trip) startTilt();
+      }
+      if (m === 'd8') {
+        set8D(prefs.d8);
+        toast(prefs.d8 ? '🎧 Надень наушники — звук кружит вокруг головы' : '8D выключен');
+      }
+      if (m === 'vibe') toast(prefs.vibe ? '📳 Вибрация в такт' : 'Вибрация выключена');
+    });
+    renderModes();
+    if (prefs.trip) startTilt();
+  }
+
   async function boot() {
     initGL();
     layout();
@@ -948,6 +1300,7 @@ void main() {
     requestAnimationFrame(frame);
     tg = await waitTelegram();
     initTelegram();
+    initModes();
     layout();
     loadTrack();
   }
