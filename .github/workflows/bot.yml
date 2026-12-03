@@ -28,8 +28,3 @@ jobs:
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
-      # 15-second vertical videos for the "В сторис" button (only for tracks that have none yet)
-      - run: node .github/scripts/teaser.mjs
-        continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
