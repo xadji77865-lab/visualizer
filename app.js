@@ -499,14 +499,23 @@ void main() {
   function layout() {
     const w = window.innerWidth;
     const h = window.innerHeight;
+    body.classList.toggle('wide', w > h * 1.25 && w >= 560);
     const top = $('#top').getBoundingClientRect();
     const panel = $('#panel').getBoundingClientRect();
-    const y0 = top.bottom + 4;
-    const y1 = panel.top - 4;
-    const regionH = Math.max(140, y1 - y0);
-    L.S = Math.min(Math.min(w, regionH) / 1.05, 560);
-    L.cx = w / 2;
-    L.cy = y0 + regionH / 2;
+    if (body.classList.contains('wide')) {
+      const regionW = Math.max(160, panel.left - 16);
+      const regionH = h - top.bottom - 8;
+      L.S = Math.min(Math.min(regionW, regionH) / 1.05, 560);
+      L.cx = regionW / 2 + 8;
+      L.cy = top.bottom + regionH / 2;
+    } else {
+      const y0 = top.bottom + 4;
+      const y1 = panel.top - 4;
+      const regionH = Math.max(140, y1 - y0);
+      L.S = Math.min(Math.min(w, regionH) / 1.05, 560);
+      L.cx = w / 2;
+      L.cy = y0 + regionH / 2;
+    }
     root.style.setProperty('--cx', L.cx + 'px');
     root.style.setProperty('--cy', L.cy + 'px');
     root.style.setProperty('--cd', (2 * 0.232 * L.S) + 'px');

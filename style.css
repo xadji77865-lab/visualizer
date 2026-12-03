@@ -268,6 +268,18 @@ body:not(.started) .big::before {
 body.started #hint { opacity: 0; }
 body.error #hint { opacity: 1; color: #ff8fb8; }
 
+/* wide screens (desktop Telegram, tablets, landscape): ring left, player right */
+body.wide #panel {
+  position: absolute;
+  right: max(4vw, 24px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: min(42vw, 440px);
+  margin: 0;
+}
+body.wide #meta { text-align: left; }
+body.wide #hint { text-align: left; }
+
 /* short screens: tighter */
 @media (max-height: 640px) {
   #panel { gap: 10px; }
