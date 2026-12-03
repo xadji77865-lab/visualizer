@@ -46,13 +46,16 @@
 
       <div class="a-card" data-box="token">
         <div data-state="out">
-          <h3>Подключить GitHub</h3>
-          <p class="a-muted">Один раз на этом устройстве. Токен хранится только здесь.
-            Редакторам токен не нужен — они присылают треки боту.</p>
-          <input class="a-in" type="password" name="token" placeholder="github_pat_…" autocomplete="off" spellcheck="false">
-          <button class="a-btn" type="button" data-act="save-token">Подключить</button>
-          <details class="a-help">
-            <summary>Где взять токен?</summary>
+          <h3>📤 Добавить трек</h3>
+          <p class="a-muted">Отправь mp3 боту <b data-bot></b> — он опубликует трек и пришлёт ссылку с готовым постом.
+            Подпись к файлу: <code>Артист — Название #неон</code></p>
+          <button class="a-btn" type="button" data-act="to-bot">Открыть чат с ботом</button>
+          <details class="a-help a-owner">
+            <summary>Я владелец — подключить GitHub</summary>
+            <p class="a-muted">Один раз на этом устройстве. Токен хранится только здесь.
+              Даёт загрузку из студии, правку и удаление треков, приглашения редакторов.</p>
+            <input class="a-in" type="password" name="token" placeholder="github_pat_…" autocomplete="off" spellcheck="false">
+            <button class="a-btn a-ghost" type="button" data-act="save-token">Подключить</button>
             <ol>
               <li>github.com → аватар → <b>Settings</b> → <b>Developer settings</b> → <b>Personal access tokens</b> → <b>Fine-grained tokens</b> → <b>Generate new token</b>.</li>
               <li><b>Repository access</b>: Only select repositories → <b data-repo></b>.</li>
@@ -186,7 +189,7 @@
   const q = (s) => el.querySelector(s);
   const qa = (s) => el.querySelectorAll(s);
   qa('[data-repo]').forEach((n) => { n.textContent = REPO || '(репозиторий не определён)'; });
-  q('[data-bot]').textContent = BOT ? '@' + BOT : 'бота';
+  qa('[data-bot]').forEach((n) => { n.textContent = BOT ? '@' + BOT : 'бота'; });
 
   let token = localStorage.getItem(TOKEN_KEY) || '';
   let lastResult = null;
@@ -1013,6 +1016,11 @@
     const a = act.dataset.act;
     if (a === 'close') close();
     if (a === 'save-token') saveToken();
+    if (a === 'to-bot' && BOT) {
+      // back to the bot's chat: inside Telegram just close the app (it was opened from there)
+      if (tg && tg.initData) { try { tg.close(); return; } catch (err) {} }
+      window.open(`https://t.me/${BOT}`, '_blank');
+    }
     if (a === 'upload') upload();
     if (a === 'preview') preview();
     if (a === 'edit-close') closeEdit();

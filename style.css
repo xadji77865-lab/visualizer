@@ -622,6 +622,11 @@ body.admin-open #ui, body.admin-open #tap { visibility: hidden; }
 .a-check { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: rgba(255,255,255,.8); line-height: 1.35; }
 .a-check input { width: 18px; height: 18px; margin-top: 1px; accent-color: var(--c2); flex: none; }
 .a-danger { color: #ff8fb8; margin-top: 4px; }
+[data-state="out"] { display: flex; flex-direction: column; gap: 10px; }
+[data-state="out"][hidden] { display: none; }
+.a-owner { margin-top: 4px; }
+.a-owner > * + * { margin-top: 10px; }
+.a-owner .a-btn { width: 100%; }
 .a-help code, .a-muted code { font-size: 12px; padding: 1px 5px; border-radius: 5px; background: rgba(255,255,255,.1); }
 .a-status a { color: var(--c2); }
 .a-sheet {
