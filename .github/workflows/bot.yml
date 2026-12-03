@@ -1,0 +1,30 @@
+# Checks the Telegram bot's messages every 5 minutes: invites for editors and new tracks.
+# Needs one repo secret: BOT_TOKEN (Settings → Secrets and variables → Actions).
+name: telegram-bot
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: telegram-bot
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github
+          fetch-depth: 1
+      - run: node .github/scripts/bot.mjs
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
