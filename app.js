@@ -13,6 +13,22 @@
   const params = new URLSearchParams(location.search);
   let tg = null;
 
+  // Small API for admin.js (loaded only on the admin screen).
+  const VIZ = (window.VIZ = {
+    config: null,
+    get tg() { return tg; },
+    haptic: (k) => haptic(k),
+    async openTrack(id) {
+      const t = await findTrack(id, VIZ.config || { tracks: {} });
+      if (!t) return false;
+      audio.pause();
+      body.classList.remove('error');
+      applyTrack(t);
+      play();
+      return true;
+    },
+  });
+
   /* ------------------------------------------------------------------ */
   /* Telegram integration                                                */
   /* ------------------------------------------------------------------ */
@@ -96,19 +112,79 @@
       return;
     }
     if (params.has('dev')) showPicker();
-    let list;
+    let list = { default: '', tracks: {} };
     try {
       const r = await fetch('tracks.json', { cache: 'no-cache' });
-      list = await r.json();
-    } catch (e) {
-      fail('Не нашёл tracks.json');
-      return;
-    }
-    const startParam = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || params.get('t');
-    const id = startParam && list.tracks[startParam] ? startParam : list.default;
-    const t = list.tracks[id];
+      if (r.ok) list = await r.json();
+    } catch (e) { /* tracks.json is optional once tracks/ exists */ }
+    list.tracks = list.tracks || {};
+    VIZ.config = list;
+
+    const startParam = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || params.get('t') || '';
+    const admin = startParam === 'admin' || params.has('admin');
+    if (admin) openAdmin();
+
+    const wanted = !admin && TRACK_ID.test(startParam) ? startParam : list.default;
+    let t = await findTrack(wanted, list);
+    if (!t && wanted !== list.default) t = await findTrack(list.default, list);
     if (!t) { fail('Трек не найден'); return; }
     applyTrack(t);
+    if (!admin) autoplay();
+  }
+
+  const TRACK_ID = /^[A-Za-z0-9_-]{1,64}$/;
+  // A track lives either in tracks.json or in its own file tracks/<id>.json
+  // (the admin screen writes the latter, one file per track).
+  async function findTrack(id, list) {
+    if (!id || !TRACK_ID.test(id)) return null;
+    if (list.tracks[id]) return list.tracks[id];
+    try {
+      const r = await fetch(`tracks/${id}.json`, { cache: 'no-cache' });
+      if (r.ok) return await r.json();
+    } catch (e) {}
+    return null;
+  }
+
+  function openAdmin() {
+    if (document.getElementById('admin-js')) return;
+    const s = document.createElement('script');
+    s.id = 'admin-js';
+    s.src = 'admin.js?v=1';
+    document.body.appendChild(s);
+  }
+
+  /* Autoplay: Telegram/browsers may refuse sound without a tap. Then the whole
+     screen becomes one big "tap to listen" button. */
+  async function autoplay() {
+    if (params.has('forcetap')) { showTap(); return; } // for testing the fallback
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!actx && AC) {
+      const ctx = new AC();
+      try { await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 400))]); } catch (e) {}
+      if (ctx.state !== 'running') {
+        try { ctx.close(); } catch (e) {}
+        showTap();
+        return;
+      }
+      ensureAudioGraph(ctx);
+    }
+    try {
+      await audio.play();
+      body.classList.add('playing', 'started');
+      $('#play').setAttribute('aria-label', 'Пауза');
+    } catch (e) {
+      showTap();
+    }
+  }
+  function showTap() {
+    body.classList.add('needtap');
+    const tap = $('#tap');
+    const go = () => {
+      tap.removeEventListener('click', go);
+      body.classList.remove('needtap');
+      play();
+    };
+    tap.addEventListener('click', go);
   }
 
   function setHint(text) { $('#hint').textContent = text; }
@@ -148,11 +224,11 @@
   let binLo = null;
   let binHi = null;
 
-  function ensureAudioGraph() {
+  function ensureAudioGraph(ctx) {
     if (actx) return;
     const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    actx = new AC();
+    if (!ctx && !AC) return;
+    actx = ctx || new AC();
     const src = actx.createMediaElementSource(audio);
     analyser = actx.createAnalyser();
     analyser.fftSize = 4096;
