@@ -42,21 +42,6 @@
       setCurrent(null);
       play();
     },
-    // for game.js
-    get audio() { return audio; },
-    get current() { return current; },
-    get layout() { return L; },
-    get prefs() { return prefs; },
-    latency: () => (actx ? (actx.outputLatency || 0) + (actx.baseLatency || 0) : 0),
-    ripple: (x, y, s) => ripple(x, y, s),
-    punch: (v) => { S.punch = Math.max(S.punch, v); },
-    flash: (v) => { S.flash = Math.max(S.flash, v); },
-    play: () => play(),
-    toast: (s) => toast(s),
-    share: (url, text) => openShare(url, text),
-    linkFor: (id, extra) => linkFor(id, extra),
-    labelOf: (t) => labelOf(t),
-    notify: (kind) => { try { tg && tg.HapticFeedback && tg.HapticFeedback.notificationOccurred(kind); } catch (e) {} },
   });
 
   /* ------------------------------------------------------------------ */
@@ -154,7 +139,8 @@
       img.src = sources[i++];
     };
     img.referrerPolicy = 'no-referrer';
-    img.onload = () => cover.classList.add('has-img');
+    img.onload = () => { cover.classList.add('has-img'); prepareShotCover(img.src); };
+    prepareShotCover(null);
     img.onerror = next;
     next();
   }
@@ -182,8 +168,8 @@
     const admin = startParam === 'admin' || params.has('admin');
     if (admin) openAdmin();
 
-    // "<id>__c87" = a friend challenged you to beat 87 % in the beat game
-    const [paramId, challenge] = startParam.split('__c');
+    // old game-challenge links looked like "<id>__c87": keep opening the track
+    const paramId = startParam.split('__c')[0];
     let wanted = !admin && TRACK_ID.test(paramId) ? paramId : list.default;
     let t = await findTrack(wanted, list);
     if (!t && wanted !== list.default) { wanted = list.default; t = await findTrack(wanted, list); }
@@ -191,27 +177,18 @@
     applyTrack(t);
     setCurrent(wanted, t);
     if (!admin) autoplay();
-    if (!admin && /^\d{1,3}$/.test(challenge || '')) showChallenge(Math.min(100, +challenge));
   }
 
   /* ------------------------------------------------------------------ */
-  /* Current track: share, story, beat game                              */
+  /* Current track: share link, story picture                            */
   /* ------------------------------------------------------------------ */
   let current = null; // { id, t }
-  const linkFor = (id, extra = '') => `${(VIZ.config && VIZ.config.appLink) || ''}?startapp=${id}${extra}`;
+  const linkFor = (id) => `${(VIZ.config && VIZ.config.appLink) || ''}?startapp=${id}`;
   const labelOf = (t) => [t.artist, t.title].filter(Boolean).join(' — ') || 'трек';
-  const isMobileTg = () => !!(tg && ['ios', 'android', 'android_x'].includes(tg.platform));
 
   function setCurrent(id, t) {
     current = id ? { id, t } : null;
     $('#actions').hidden = !current;
-    $('#story-btn').hidden = true;
-    if (!current) return;
-    // the story teaser is rendered by the bot a few minutes after upload
-    const url = `stories/${id}.mp4`;
-    fetch(url, { method: 'HEAD', cache: 'no-cache' }).then((r) => {
-      if (r.ok && current && current.id === id) { current.story = new URL(url, location.href).href; $('#story-btn').hidden = false; }
-    }).catch(() => {});
   }
 
   function openShare(url, text) {
@@ -225,58 +202,200 @@
     openShare(linkFor(current.id), `🎧 ${labelOf(current.t)} — слушай с визуализатором`);
   });
 
-  $('#story-btn').addEventListener('click', () => {
-    if (!current || !current.story) return;
-    haptic('medium');
-    const link = linkFor(current.id);
-    const canStory = tg && tg.shareToStory && tg.isVersionAtLeast && tg.isVersionAtLeast('7.8') && isMobileTg();
-    if (canStory) {
-      const user = currentUser();
-      const opts = { text: `🎧 ${labelOf(current.t)}\nСлушай: ${link.replace(/^https:\/\//, '')}`.slice(0, 200) };
-      if (user && user.is_premium) opts.widget_link = { url: link, name: 'Слушать' };
-      try { tg.shareToStory(current.story, opts); return; } catch (e) {}
-    }
-    // desktop / old clients: save the video and post it by hand
-    if (tg && tg.downloadFile && tg.isVersionAtLeast && tg.isVersionAtLeast('8.0')) {
-      try { tg.downloadFile({ url: current.story, file_name: `${current.id}.mp4` }); return; } catch (e) {}
-    }
-    window.open(current.story, '_blank');
-  });
+  /* Story picture: the visualizer frame as it is right now, 1080×1920, with the
+     cover and the title but no buttons — to post in Instagram, Telegram, anywhere. */
+  let snapCb = null; // run right after the next WebGL frame, while its pixels are readable
+  let avatarForShot = null; // CORS-clean copy of the cover image, or null
+  function prepareShotCover(src) {
+    avatarForShot = null;
+    if (!src) return;
+    const im = new Image();
+    im.crossOrigin = 'anonymous';
+    im.referrerPolicy = 'no-referrer';
+    im.onload = () => { avatarForShot = im; };
+    im.src = src;
+  }
 
-  // Beat game lives in game.js, loaded on first use.
-  function loadGame() {
-    if (VIZ.game) return Promise.resolve(VIZ.game);
+  function fitFont(x, text, weight, size, maxW) {
+    let s = size;
+    do { x.font = `${weight} ${s}px ${FONT}`; s -= 2; } while (x.measureText(text).width > maxW && s > 24);
+  }
+  const FONT = '-apple-system, "SF Pro Display", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+
+  async function makeStoryPicture() {
+    const W = 1080;
+    const H = 1920;
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    const x = c.getContext('2d');
+    const cs = (current.t.colors && current.t.colors.length === 3) ? current.t.colors : DEFAULT_COLORS;
+    x.fillStyle = '#05030a';
+    x.fillRect(0, 0, W, H);
+
+    // 1) the visualizer frame, cropped to 9:16 around the ring
+    const ring = await new Promise((resolve) => {
+      const draw = () => {
+        const cw = canvas.width;
+        const ch = canvas.height;
+        let sw = cw;
+        let sh = (cw * 16) / 9;
+        if (sh > ch) { sh = ch; sw = (ch * 9) / 16; }
+        const rx = L.cx * dpr;
+        const ry = L.cy * dpr;
+        const sx = Math.max(0, Math.min(cw - sw, rx - sw / 2));
+        const sy = Math.max(0, Math.min(ch - sh, ry - sh * 0.4));
+        const k = W / sw;
+        if (gl) x.drawImage(canvas, sx, sy, sw, sh, 0, 0, W, H);
+        resolve({ x: (rx - sx) * k, y: (ry - sy) * k, r: 0.232 * L.S * dpr * k });
+      };
+      if (!gl) { draw(); return; }
+      // draw one frame right now and copy it before the browser clears the buffer
+      snapCb = draw;
+      try { render(performance.now()); } catch (e) {}
+      if (snapCb === draw) { snapCb = null; draw(); }
+    });
+
+    // soft vignette so the text reads on any frame
+    const vg = x.createLinearGradient(0, H * 0.55, 0, H);
+    vg.addColorStop(0, 'rgba(5,3,10,0)');
+    vg.addColorStop(1, 'rgba(5,3,10,0.75)');
+    x.fillStyle = vg;
+    x.fillRect(0, 0, W, H);
+
+    // 2) the cover: listener's avatar or the track cover on a vinyl disc
+    const { x: cx, y: cy, r } = ring;
+    x.save();
+    x.shadowColor = cs[0];
+    x.shadowBlur = 90;
+    x.beginPath();
+    x.arc(cx, cy, r, 0, Math.PI * 2);
+    x.fillStyle = cs[1];
+    x.fill();
+    x.restore();
+    x.save();
+    x.beginPath();
+    x.arc(cx, cy, r, 0, Math.PI * 2);
+    x.clip();
+    if (avatarForShot) {
+      const im = avatarForShot;
+      const s = Math.min(im.naturalWidth || im.width, im.naturalHeight || im.height);
+      x.drawImage(im, ((im.naturalWidth || im.width) - s) / 2, ((im.naturalHeight || im.height) - s) / 2, s, s, cx - r, cy - r, r * 2, r * 2);
+    } else {
+      let g;
+      if (x.createConicGradient) {
+        g = x.createConicGradient(0, cx, cy);
+        g.addColorStop(0, cs[0]); g.addColorStop(0.33, cs[1]); g.addColorStop(0.66, cs[2]); g.addColorStop(1, cs[0]);
+      } else {
+        g = x.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+        g.addColorStop(0, cs[0]); g.addColorStop(0.5, cs[2]); g.addColorStop(1, cs[1]);
+      }
+      x.fillStyle = g;
+      x.fillRect(cx - r, cy - r, r * 2, r * 2);
+      const initials = $('#cover-initials').textContent;
+      if (initials) {
+        x.font = `800 ${Math.round(r * 0.62)}px ${FONT}`;
+        x.textAlign = 'center';
+        x.textBaseline = 'middle';
+        x.fillStyle = 'rgba(255,255,255,0.92)';
+        x.fillText(initials, cx, cy + r * 0.04);
+      }
+    }
+    // vinyl grooves + shine
+    x.strokeStyle = 'rgba(0,0,0,0.16)';
+    x.lineWidth = 1.5;
+    for (let rr = r * 0.4; rr < r; rr += r * 0.07) { x.beginPath(); x.arc(cx, cy, rr, 0, Math.PI * 2); x.stroke(); }
+    const sh = x.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+    sh.addColorStop(0, 'rgba(255,255,255,0.22)');
+    sh.addColorStop(0.45, 'rgba(255,255,255,0)');
+    sh.addColorStop(1, 'rgba(0,0,0,0.25)');
+    x.fillStyle = sh;
+    x.fillRect(cx - r, cy - r, r * 2, r * 2);
+    x.restore();
+    x.beginPath();
+    x.arc(cx, cy, r, 0, Math.PI * 2);
+    x.strokeStyle = 'rgba(255,255,255,0.35)';
+    x.lineWidth = 3;
+    x.stroke();
+
+    // 3) text
+    x.textAlign = 'center';
+    x.textBaseline = 'alphabetic';
+    x.font = `700 30px ${FONT}`;
+    x.fillStyle = 'rgba(255,255,255,0.75)';
+    if (x.letterSpacing !== undefined) x.letterSpacing = '8px';
+    x.fillText('NOW PLAYING', W / 2, 190);
+    if (x.letterSpacing !== undefined) x.letterSpacing = '0px';
+
+    const title = current.t.title || 'Без названия';
+    const artist = current.t.artist || '';
+    const ty = Math.min(H - 360, cy + r * 2.25 + 40);
+    fitFont(x, title, 800, 96, W - 140);
+    const tg2 = x.createLinearGradient(W * 0.2, 0, W * 0.8, 0);
+    tg2.addColorStop(0, cs[0]);
+    tg2.addColorStop(0.5, '#ffffff');
+    tg2.addColorStop(1, cs[1]);
+    x.save();
+    x.shadowColor = cs[0];
+    x.shadowBlur = 40;
+    x.fillStyle = tg2;
+    x.fillText(title, W / 2, ty);
+    x.restore();
+    if (artist) {
+      fitFont(x, artist, 600, 50, W - 160);
+      x.fillStyle = 'rgba(255,255,255,0.8)';
+      x.fillText(artist, W / 2, ty + 78);
+    }
+    const bot = ((VIZ.config && VIZ.config.appLink) || '').replace(/^https?:\/\//, '').split('/').slice(0, 2).join('/');
+    x.font = `600 34px ${FONT}`;
+    x.fillStyle = 'rgba(255,255,255,0.7)';
+    x.fillText('слушай с визуализатором в Telegram', W / 2, H - 150);
+    if (bot) {
+      x.font = `800 38px ${FONT}`;
+      x.fillStyle = '#ffffff';
+      x.fillText(bot, W / 2, H - 96);
+    }
+
     return new Promise((resolve, reject) => {
-      const s = document.createElement('script');
-      s.src = 'game.js?v=1';
-      s.onload = () => (VIZ.game ? resolve(VIZ.game) : reject(new Error('game.js')));
-      s.onerror = () => reject(new Error('game.js'));
-      document.body.appendChild(s);
+      try { c.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob'))), 'image/jpeg', 0.92); } catch (e) { reject(e); }
     });
   }
-  async function startGame(target) {
+
+  let shotUrl = '';
+  function showShot(blob, name) {
+    const box = $('#shot');
+    if (shotUrl) URL.revokeObjectURL(shotUrl);
+    shotUrl = URL.createObjectURL(blob);
+    box.querySelector('img').src = shotUrl;
+    const a = box.querySelector('a');
+    a.href = shotUrl;
+    a.download = name;
+    box.hidden = false;
+  }
+  $('#shot').addEventListener('click', (e) => {
+    if (e.target.matches('#shot, [data-close]')) $('#shot').hidden = true;
+  });
+
+  $('#story-btn').addEventListener('click', async () => {
     if (!current) return;
     haptic('medium');
-    // still inside the tap: unlock sound now, the game starts it after a countdown
-    ensureAudioGraph();
-    try { if (actx && actx.state !== 'running') actx.resume(); } catch (e) {}
-    if (audio.paused) {
-      audio.muted = true;
-      const p = audio.play();
-      const un = () => { audio.pause(); audio.muted = false; };
-      if (p && p.then) p.then(un, () => { audio.muted = false; }); else un();
+    const btn = $('#story-btn');
+    btn.disabled = true;
+    try {
+      const blob = await makeStoryPicture();
+      const name = `${current.id}-story.jpg`;
+      const file = new File([blob], name, { type: 'image/jpeg' });
+      // phones: the system share sheet (Instagram, Telegram, save to photos…)
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file] }); return; } catch (err) { if (err && err.name === 'AbortError') return; }
+      }
+      showShot(blob, name);
+    } catch (e) {
+      toast('Не получилось сделать картинку');
+    } finally {
+      btn.disabled = false;
     }
-    try { (await loadGame()).start(target); } catch (e) { toast('Не удалось загрузить игру'); }
-  }
-  $('#game-btn').addEventListener('click', () => startGame());
-
-  function showChallenge(score) {
-    const box = $('#challenge');
-    box.querySelector('[data-score]').textContent = `${score}%`;
-    box.hidden = false;
-    box.querySelector('button').onclick = () => { box.hidden = true; startGame(score); };
-    box.querySelector('.ch-x').onclick = () => { box.hidden = true; };
-  }
+  });
 
   const TRACK_ID = /^[A-Za-z0-9_-]{1,64}$/;
   // A track lives either in tracks.json or in its own file tracks/<id>.json
@@ -1079,7 +1198,6 @@ void main() {
   }
   const touches = new Map();
   canvas.addEventListener('pointerdown', (e) => {
-    if (body.classList.contains('game')) return;
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now(), moved: 0 });
     if (touches.size >= 2) {
       S.flash = 1;
@@ -1164,6 +1282,10 @@ void main() {
   function frame(now) {
     requestAnimationFrame(frame);
     if (document.hidden) { last = now; return; }
+    render(now);
+  }
+
+  function render(now) {
     const rawMs = now - last;
     const dt = Math.min(0.05, rawMs / 1000);
     last = now;
@@ -1252,6 +1374,7 @@ void main() {
     gl.uniform4fv(p.uRip, ripData);
     gl.uniform3fv(p.uRipCol, colors[1]);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (snapCb) { const cb = snapCb; snapCb = null; try { cb(); } catch (e) {} }
 
     const tmp = T.prev;
     T.prev = T.next;

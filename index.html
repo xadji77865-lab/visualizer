@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#05030a">
   <title>Visualizer</title>
-  <link rel="stylesheet" href="style.css?v=4">
+  <link rel="stylesheet" href="style.css?v=5">
   <script src="https://telegram.org/js/telegram-web-app.js?59" defer></script>
 </head>
 <body>
@@ -56,19 +56,20 @@
         </button>
       </div>
       <div id="actions" hidden>
-        <button id="game-btn" class="pill hot" type="button">🎯 Лови бит</button>
         <button id="share-btn" class="pill" type="button">↗ Поделиться</button>
-        <button id="story-btn" class="pill" type="button" hidden>📲 Сторис</button>
+        <button id="story-btn" class="pill hot" type="button">📸 В сторис</button>
       </div>
       <p id="hint">Нажми ▶ и сделай погромче · трогай экран</p>
     </section>
   </main>
 
-  <div id="challenge" hidden>
-    <button class="ch-x" type="button" aria-label="Закрыть">✕</button>
-    <p>⚔️ Тебя вызвали на бой</p>
-    <b>Побей <span data-score></span></b>
-    <button class="pill hot" type="button">🎯 Принять вызов</button>
+  <div id="shot" hidden>
+    <img alt="Скрин для сторис">
+    <p>Зажми картинку → «Сохранить», потом выложи в сторис</p>
+    <div class="shot-btns">
+      <a class="pill hot" download>⬇ Сохранить</a>
+      <button class="pill" type="button" data-close>Закрыть</button>
+    </div>
   </div>
 
   <div id="toast" role="status" aria-live="polite"></div>
@@ -79,6 +80,6 @@
   </button>
 
   <audio id="audio" preload="auto" crossorigin="anonymous" playsinline></audio>
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>
