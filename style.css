@@ -3,6 +3,7 @@
   --c2: #22e1ff;
   --c3: #8b5cf6;
   --bass: 0;
+  --punch: 0;
   --cx: 50vw;
   --cy: 40vh;
   --cd: 200px;
@@ -40,7 +41,8 @@ html, body {
   top: var(--cy);
   width: var(--cd);
   height: var(--cd);
-  transform: translate(-50%, -50%) scale(calc(1 + var(--bass) * 0.06));
+  /* gentle breathing on the bass + a hard punch on every kick/snare */
+  transform: translate(-50%, -50%) scale(calc(1 + var(--bass) * 0.035 + var(--punch) * 0.11));
   pointer-events: none;
   will-change: transform;
 }
@@ -49,7 +51,8 @@ html, body {
   inset: -14%;
   border-radius: 50%;
   background: radial-gradient(circle, color-mix(in srgb, var(--c1) 55%, transparent) 0%, transparent 65%);
-  opacity: calc(0.25 + var(--bass) * 0.75);
+  opacity: calc(0.25 + var(--bass) * 0.5 + var(--punch) * 0.7);
+  transform: scale(calc(1 + var(--punch) * 0.25));
   filter: blur(18px);
 }
 #cover {
@@ -59,7 +62,7 @@ html, body {
   overflow: hidden;
   box-shadow:
     0 0 0 2px rgba(255,255,255,0.12),
-    0 0 calc(18px + var(--bass) * 40px) color-mix(in srgb, var(--c2) 70%, transparent),
+    0 0 calc(18px + var(--bass) * 30px + var(--punch) * 50px) color-mix(in srgb, var(--c2) 70%, transparent),
     inset 0 0 30px rgba(0,0,0,0.6);
   animation: spin 24s linear infinite;
   animation-play-state: paused;
@@ -67,7 +70,11 @@ html, body {
 }
 body.playing #cover { animation-play-state: running; }
 #cover-img, #cover-fallback { position: absolute; inset: 0; width: 100%; height: 100%; }
-#cover-img { object-fit: cover; display: none; }
+#cover-img {
+  object-fit: cover;
+  display: none;
+  filter: brightness(calc(1 + var(--punch) * 0.35)) saturate(calc(1 + var(--punch) * 0.4));
+}
 #cover.has-img #cover-img { display: block; }
 #cover.has-img #cover-fallback { display: none; }
 #cover-fallback {
@@ -87,6 +94,43 @@ body.playing #cover { animation-play-state: running; }
   mix-blend-mode: screen;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* listener's avatar on the cover: the face stays still, the vinyl shine spins over it */
+#cover.face { animation: none; }
+#cover.face::after {
+  z-index: 2;
+  animation: spin 5s linear infinite;
+  animation-play-state: paused;
+}
+body.playing #cover.face::after { animation-play-state: running; }
+#cover.face::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle, transparent 58%, rgba(0,0,0,0.35) 72%, rgba(0,0,0,0.6) 100%),
+    repeating-radial-gradient(circle, rgba(255,255,255,0.045) 0 1px, transparent 1px 4px);
+  pointer-events: none;
+}
+#cover-initials {
+  position: absolute;
+  inset: 0;
+  display: none;
+  place-items: center;
+  font-weight: 800;
+  font-size: calc(var(--cd) * 0.34);
+  letter-spacing: -0.02em;
+  color: #fff;
+  text-shadow: 0 0 24px var(--c1), 0 2px 12px rgba(0,0,0,0.55);
+}
+#cover.face:not(.has-img) #cover-initials { display: grid; }
+#cover.face:not(.has-img) #cover-fallback {
+  background:
+    repeating-radial-gradient(circle at 50% 50%, rgba(255,255,255,0.05) 0 1px, transparent 1px 4px),
+    conic-gradient(from 0deg, var(--c1), var(--c3), var(--c2), var(--c1));
+}
 
 /* ---------- UI overlay ---------- */
 #ui {

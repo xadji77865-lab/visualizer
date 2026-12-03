@@ -91,14 +91,42 @@
     root.style.setProperty('--c1', cs[0]);
     root.style.setProperty('--c2', cs[1]);
     root.style.setProperty('--c3', cs[2]);
-    const img = $('#cover-img');
-    if (t.cover) {
-      img.onload = () => $('#cover').classList.add('has-img');
-      img.onerror = () => $('#cover').classList.remove('has-img');
-      img.src = t.cover;
-    }
+    setCover(t.cover);
     audio.loop = !!t.loop;
     if (t.src) audio.src = t.src;
+  }
+
+  /* Cover = the listener's own Telegram avatar. If their privacy settings hide it,
+     fall back to the track's cover, then to their initials on the vinyl. */
+  function currentUser() {
+    const u = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
+    if (u) return u;
+    if (params.has('fakeuser')) { // for testing outside Telegram
+      return { first_name: params.get('fakeuser') || 'Тест', last_name: '', photo_url: params.get('fakephoto') || '' };
+    }
+    return null;
+  }
+
+  function setCover(trackCover) {
+    const cover = $('#cover');
+    const img = $('#cover-img');
+    const user = currentUser();
+    const initials = user
+      ? ((user.first_name || '').trim().charAt(0) + (user.last_name || '').trim().charAt(0)).toUpperCase()
+      : '';
+    $('#cover-initials').textContent = initials;
+    cover.classList.toggle('face', !!user);
+    cover.classList.remove('has-img');
+    const sources = [user && user.photo_url, trackCover].filter(Boolean);
+    let i = 0;
+    const next = () => {
+      if (i >= sources.length) { img.removeAttribute('src'); cover.classList.remove('has-img'); return; }
+      img.src = sources[i++];
+    };
+    img.referrerPolicy = 'no-referrer';
+    img.onload = () => cover.classList.add('has-img');
+    img.onerror = next;
+    next();
   }
 
   async function loadTrack() {
@@ -605,7 +633,12 @@ void main() {
   /* Analysis + render loop                                              */
   /* ------------------------------------------------------------------ */
   const spec = new Float32Array(N);
-  const S = { bass: 0, mid: 0, high: 0, prevBass: 0, fluxAvg: 0.01, beat: 0, wave: 1, warp: 0, rot: 0, lastBeat: 0 };
+  const S = {
+    bass: 0, mid: 0, high: 0, prevBass: 0, fluxAvg: 0.01, beat: 0, wave: 1, warp: 0, rot: 0, lastBeat: 0,
+    prevSnare: 0, sfluxAvg: 0.01, lastSnare: 0, punch: 0, kicks: 0, snares: 0,
+  };
+  const SNARE_LO = 141; // ~1 kHz
+  const SNARE_HI = 193; // ~3.5 kHz
   if (params.has('dev')) window.__viz = { spec, S }; // for tuning in devtools
   const BASS_END = 66; // ~160 Hz
   const MID_END = 170; // ~2 kHz
@@ -617,6 +650,7 @@ void main() {
     let mid = 0;
     let high = 0;
     let rawBass = 0;
+    let rawSnare = 0;
     for (let i = 0; i < N; i++) {
       let v;
       if (live) {
@@ -637,6 +671,7 @@ void main() {
         v = Math.max(0, (v - 0.08) / 0.92);
         v = Math.min(1, Math.pow(v, 1.45) * 1.2);
         if (i < BASS_END) rawBass += v;
+        else if (i >= SNARE_LO && i < SNARE_HI) rawSnare += v;
       } else {
         const x = i / N;
         v = (0.05 + 0.05 * (0.5 + 0.5 * Math.sin(t * 1.4 + i * 0.11)) + 0.03 * Math.sin(t * 0.7 - i * 0.05)) * (1 - x * 0.4);
@@ -665,7 +700,21 @@ void main() {
       S.lastBeat = t;
       S.beat = 1;
       S.wave = 0;
+      S.punch = 1; // kick → full punch of the cover
+      S.kicks++;
     }
+
+    // snare / clap: sharp rise in the ~1–3.5 kHz band → a smaller punch
+    rawSnare /= SNARE_HI - SNARE_LO;
+    const sflux = live ? Math.max(0, rawSnare - S.prevSnare) : 0;
+    S.prevSnare = rawSnare;
+    S.sfluxAvg += (sflux - S.sfluxAvg) * 0.05 * e;
+    if (live && sflux > S.sfluxAvg * 3 + 0.015 && rawSnare > 0.12 && t - S.lastSnare > 0.2 && t - S.lastBeat > 0.09) {
+      S.lastSnare = t;
+      S.punch = Math.max(S.punch, 0.6);
+      S.snares++;
+    }
+    S.punch *= Math.exp(-dt * 7);
     S.beat *= Math.pow(0.02, dt * 2.2);
     S.wave = Math.min(1, S.wave + dt / 1.15);
     const energy = S.bass * 0.6 + S.mid * 0.3 + S.high * 0.3;
@@ -689,6 +738,7 @@ void main() {
     analyse(t, dt);
     if (!audio.paused || dragging) updateProgress();
     root.style.setProperty('--bass', S.bass.toFixed(3));
+    root.style.setProperty('--punch', S.punch.toFixed(3));
 
     if (!gl) return;
     gl.bindTexture(gl.TEXTURE_2D, specTex);
